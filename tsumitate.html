@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<title>積立貯金可視化ツール</title>
+<style>
+  body {
+    font-family: sans-serif;
+    max-width: 600px;
+    margin: auto;
+    padding: 10px;
+    width: 95vw;
+    box-sizing: border-box;
+  }
+
+  .goal {
+    border: 1px solid #ccc;
+    padding: 10px;
+    margin: 10px 0;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .goal-info {
+    flex: 1;
+  }
+
+  canvas {
+    max-width: 120px;
+    max-height: 120px;
+  }
+
+  button {
+    margin: 2px 4px 2px 0;
+    padding: 5px 8px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+
+  input[type=number], input[type=text] {
+    width: 100%;
+    max-width: 300px;
+    box-sizing: border-box;
+    padding: 5px;
+    font-size: 14px;
+  }
+
+  input.amazon-input {
+    width: 100%;
+    max-width: 300px;
+  }
+
+  @media (max-width: 480px) {
+    .goal {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+</style>
+<!-- Chart.js CDN -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+<h1>積立貯金可視化ツール</h1>
+
+<div id="totals" style="background:#f0f0f0;padding:10px;margin-bottom:10px;border-radius:5px;"></div>
+<canvas id="totalChart" width="200" height="200"></canvas>
+
+<h3>新しい目標を追加</h3>
+<input type="text" id="name" placeholder="欲しいものの名前" />
+<br />
+<input type="number" id="target" placeholder="目標金額（円）" />
+<br />
+<input type="number" id="monthly" placeholder="毎月積立額（円）" />
+<br />
+<input type="number" id="current" placeholder="現在の貯金額（円）" value="現在の貯金額（円）" />
+<br />
+<input type="text" id="amazonUrl" placeholder="Amazon商品URL（任意）" class="amazon-input" />
+<br />
+<button onclick="addGoal()">追加</button>
+
+<h3>まとめて積立</h3>
+<input type="number" id="bulkAmount" placeholder="積立総額（円）" />
+<select id="mode">
+  <option value="equal">均等割り</option>
+  <option value="remaining">残額優先</option>
+</select>
+<button onclick="bulkDistribute()">自動割り振り</button>
+
+<h3>目標一覧</h3>
+<div id="goal-list"></div>
+
+<script>
+let goals = JSON.parse(localStorage.getItem("goals")) || [];
+let totalChart = null;
+let goalCharts = {};
+
+function saveGoals() {
+  localStorage.setItem("goals", JSON.stringify(goals));
+}
+
+function addGoal() {
+  const name = document.getElementById("name").value.trim();
+  const target = parseInt(document.getElementById("target").value);
+  const monthly = parseInt(document.getElementById("monthly").value);
+  const current = parseInt(document.getElementById("current").value);
+  const amazonUrl = document.getElementById("amazonUrl").value.trim();
+
+  if (!name || !target || !monthly || isNaN(target) || isNaN(monthly)) {
+    alert("名前・目標金額・毎月積立額は必須です。正しい値を入力してください。");
+    return;
+  }
+  if (isNaN(current) || current < 0) {
+    alert("現在の貯金額は0以上の数字で入力してください。");
+    return;
+  }
+
+  goals.push({
+    name,
+    target,
+    monthly,
+    current: current || 0,
+    amazonUrl: amazonUrl || ""
+  });
+  saveGoals();
+  clearAddForm();
+  renderGoals();
+}
+
+function clearAddForm() {
+  document.getElementById("name").value = "";
+  document.getElementById("target").value = "";
+  document.getElementById("monthly").value = "";
+  document.getElementById("current").value = "0";
+  document.getElementById("amazonUrl").value = "";
+}
+
+function calcDateLeft(goal) {
+  const remaining = goal.target - goal.current;
+  if (remaining <= 0) return "達成済み！";
+  if (goal.monthly <= 0) return "積立額が無効です";
+  const months = Math.ceil(remaining / goal.monthly);
+  const today = new Date();
+  today.setMonth(today.getMonth() + months);
+  return today.toLocaleDateString();
+}
+
+function renderTotals() {
+  if (goals.length === 0) {
+    document.getElementById("totals").innerHTML = "目標がありません";
+    if (totalChart) totalChart.destroy();
+    return;
+  }
+  const totalCurrent = goals.reduce((sum, g) => sum + g.current, 0);
+  const totalTarget = goals.reduce((sum, g) => sum + g.target, 0);
+  const percent = totalTarget > 0 ? ((totalCurrent / totalTarget) * 100).toFixed(1) : 0;
+
+  document.getElementById("totals").innerHTML = `
+    <strong>全体の状況</strong><br>
+    合計貯金額：${totalCurrent.toLocaleString()}円 / 合計目標金額：${totalTarget.toLocaleString()}円<br>
+    達成率：${percent}%
+  `;
+
+  if (totalChart) totalChart.destroy();
+  const ctx = document.getElementById("totalChart").getContext("2d");
+  totalChart = new Chart(ctx, {
+    type: "doughnut",
+    data: {
+      labels: ["貯金済み", "残り"],
+      datasets: [{
+        data: [totalCurrent, Math.max(0, totalTarget - totalCurrent)],
+        backgroundColor: ["#4caf50", "#ddd"],
+      }],
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { position: "bottom" } },
+    },
+  });
+}
+
+function renderGoals() {
+  renderTotals();
+  const list = document.getElementById("goal-list");
+  list.innerHTML = "";
+
+  for (let key in goalCharts) {
+    if (goalCharts[key]) goalCharts[key].destroy();
+  }
+  goalCharts = {};
+
+  goals.forEach((g, index) => {
+    const canvasId = `goalChart_${index}`;
+    list.innerHTML += `
+      <div class="goal">
+        <div class="goal-info">
+          <strong>${g.name}</strong><br>
+
+          <label>
+            目標金額：
+            <input type="number" id="targetInput_${index}" value="${g.target}" 
+              onchange="updateTarget(${index}, this.value)" />
+            円
+          </label><br>
+
+          <label>
+            毎月積立：
+            <input type="number" id="monthlyInput_${index}" value="${g.monthly}" 
+              onchange="updateMonthly(${index}, this.value)" />
+            円
+          </label><br>
+
+          現在の貯金額：${g.current.toLocaleString()}円<br>
+          達成予定日：${calcDateLeft(g)}<br>
+
+          <label>
+            Amazonリンク：
+            <input type="text" class="amazon-input" id="amazonUrlInput_${index}" value="${g.amazonUrl}"
+              onchange="updateAmazonUrl(${index}, this.value)" />
+          </label><br>
+
+          <button onclick="addMoney(${index})">+ 積立（${g.monthly.toLocaleString()}円）</button>
+          <button onclick="deleteGoal(${index})">削除</button>
+          <button onclick="openAmazon(${index})">Amazonで見る</button>
+        </div>
+        <canvas id="${canvasId}" width="100" height="100"></canvas>
+      </div>
+    `;
+  });
+
+  goals.forEach((g, index) => {
+    const ctx = document.getElementById(`goalChart_${index}`).getContext("2d");
+    goalCharts[index] = new Chart(ctx, {
+      type: "doughnut",
+      data: {
+        labels: ["貯金済み", "残り"],
+        datasets: [{
+          data: [g.current, Math.max(0, g.target - g.current)],
+          backgroundColor: ["#4caf50", "#ddd"],
+        }],
+      },
+      options: {
+        responsive: false,
+        plugins: { legend: { display: false } },
+      },
+    });
+  });
+}
+
+function updateTarget(index, newTarget) {
+  const val = parseInt(newTarget);
+  if (isNaN(val) || val <= 0) {
+    alert("有効な目標金額を入力してください");
+    renderGoals();
+    return;
+  }
+  goals[index].target = val;
+  if (goals[index].current > val) goals[index].current = val;
+  saveGoals();
+  renderGoals();
+}
+
+function updateMonthly(index, newMonthly) {
+  const val = parseInt(newMonthly);
+  if (isNaN(val) || val < 0) {
+    alert("毎月の積立額は0以上の数字で入力してください");
+    renderGoals();
+    return;
+  }
+  goals[index].monthly = val;
+  saveGoals();
+  renderGoals();
+}
+
+function updateAmazonUrl(index, newUrl) {
+  goals[index].amazonUrl = newUrl.trim();
+  saveGoals();
+}
+
+function addMoney(index) {
+  goals[index].current += goals[index].monthly;
+  if (goals[index].current > goals[index].target) {
+    goals[index].current = goals[index].target;
+  }
+  saveGoals();
+  renderGoals();
+}
+
+function deleteGoal(index) {
+  if (confirm("本当に削除しますか？")) {
+    goals.splice(index, 1);
+    saveGoals();
+    renderGoals();
+  }
+}
+
+function openAmazon(index) {
+  const url = goals[index].amazonUrl.trim();
+  if (!url) {
+    alert("Amazonリンクが設定されていません");
+    return;
+  }
+  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    alert("URLは「https://」から始まる完全なリンクを入力してください。");
+    return;
+  }
+  window.open(url, "_blank");
+}
+
+function distributeEqual(amount) {
+  const perGoal = Math.floor(amount / goals.length);
+  let leftover = amount % goals.length;
+  goals.forEach((g) => {
+    let addAmount = perGoal;
+    if (leftover > 0) {
+      addAmount++;
+      leftover--;
+    }
+    g.current += addAmount;
+    if (g.current > g.target) g.current = g.target;
+  });
+}
+
+function distributeRemaining(amount) {
+  let remainingAmount = amount;
+  let sortedGoals = [...goals].sort((a, b) => (b.target - b.current) - (a.target - a.current));
+  let i = 0;
+  while (remainingAmount > 0 && sortedGoals.length > 0) {
+    let g = sortedGoals[i % sortedGoals.length];
+    let need = g.target - g.current;
+    if (need > 0) {
+      g.current += 1;
+      remainingAmount--;
+      if (g.current > g.target) g.current = g.target;
+    }
+    i++;
+  }
+}
+
+function bulkDistribute() {
+  const amount = parseInt(document.getElementById("bulkAmount").value);
+  const mode = document.getElementById("mode").value;
+  if (!amount || amount <= 0) {
+    alert("積立額を入力してください");
+    return;
+  }
+  if (goals.length === 0) {
+    alert("目標がありません");
+    return;
+  }
+  if (mode === "equal") {
+    distributeEqual(amount);
+  } else if (mode === "remaining") {
+    distributeRemaining(amount);
+  }
+  saveGoals();
+  renderGoals();
+}
+
+renderGoals();
+</script>
+</body>
+</html>
